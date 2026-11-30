@@ -1,0 +1,444 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer"><!-- never leak ?code=... to other sites -->
+<title>EspoCRM Voice Guide</title>
+<style>
+  :root {
+    --bg: #0d1016; --panel: #151922; --line: #262b35; --line2: #343a46;
+    --tx: #e7e9ee; --tx2: #a7adba; --tx3: #7d8493;
+    --blue: #2563eb; --green: #22c55e; --sky: #38bdf8; --violet: #a78bfa; --amber: #f5a623; --red: #ef4444;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; height: 100%; }
+  body { background: var(--bg); color: var(--tx); font: 14px/1.45 Inter, "Segoe UI", system-ui, sans-serif; }
+
+  header { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 15px; font-weight: 600; margin: 0; flex: 1; }
+  .conn { font-size: 12px; color: var(--tx2); display: flex; align-items: center; gap: 6px; }
+  .conn i { width: 8px; height: 8px; border-radius: 50%; background: var(--tx3); }
+  .conn.live i { background: var(--green); }
+  .conn.off i { background: var(--red); }
+  .timer { font-size: 12px; color: var(--tx2); font-variant-numeric: tabular-nums; }
+  .timer.low { color: var(--amber); font-weight: 600; }
+  .blocker { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center;
+    justify-content: center; gap: 14px; padding: 24px; text-align: center; background: rgba(13,16,22,.9);
+    font-size: 15px; }
+  .blocker p { margin: 0; max-width: 460px; }
+
+  .wrap { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 16px; padding: 16px; align-items: start; }
+  @media (max-width: 960px) { .wrap { grid-template-columns: 1fr; } }
+
+  .stage { min-width: 0; }
+  .screen { position: relative; width: min(100%, calc((100vh - 150px) * 1.6)); aspect-ratio: 1440 / 900;
+    background: #1b1f28; border: 1px solid var(--line2); border-radius: 10px; overflow: hidden; }
+  @media (max-width: 960px) { .screen { width: 100%; } }
+  .screen canvas { display: block; width: 100%; height: 100%; cursor: not-allowed; }
+  .placeholder { position: absolute; inset: 0; display: grid; place-items: center; color: var(--tx3); font-size: 13px; }
+  .badge { position: absolute; bottom: 10px; right: 10px; background: rgba(13,16,22,.82); color: var(--tx2);
+    border: 1px solid var(--line2); border-radius: 6px; padding: 3px 8px; font-size: 11px; font-weight: 600;
+    letter-spacing: .04em; pointer-events: none; }
+  .toast { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); background: rgba(13,16,22,.92);
+    border: 1px solid var(--line2); border-radius: 8px; padding: 7px 12px; font-size: 13px; opacity: 0;
+    transition: opacity .2s; pointer-events: none; white-space: nowrap; }
+  .toast.on { opacity: 1; }
+  .note { color: var(--tx3); font-size: 12px; margin: 8px 2px 0; }
+
+  .side { background: var(--panel); border: 1px solid var(--line2); border-radius: 12px; display: flex;
+    flex-direction: column; overflow: hidden; }
+  .hdr { display: flex; align-items: center; gap: 8px; padding: 11px 14px; border-bottom: 1px solid var(--line); }
+  .hdr b { font-size: 14px; font-weight: 600; flex: 1; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #6b7280; flex: none; }
+  .st { font-size: 12px; color: var(--tx2); }
+  .st-listening .dot { background: var(--green); }
+  .st-user .dot { background: var(--green); animation: pulse 1s infinite; }
+  .st-thinking .dot { background: var(--violet); animation: pulse 1s infinite; }
+  .st-speaking .dot { background: var(--sky); animation: pulse .8s infinite; }
+  .st-acting .dot { background: var(--amber); animation: pulse .6s infinite; }
+  .st-error .dot { background: var(--red); }
+  @keyframes pulse { 50% { opacity: .35; } }
+
+  .lines { height: 260px; overflow-y: auto; padding: 10px 14px; display: flex; flex-direction: column; gap: 7px; }
+  .lines:empty::before { content: "Press Start, allow the microphone, then talk. Try: \"Show me how to add a new contact.\""; color: var(--tx3); }
+  .ln .who { font-weight: 600; margin-right: 4px; }
+  .ln.agent .who { color: var(--sky); } .ln.user .who { color: var(--green); }
+  .ln.cut .tx::after { content: " —"; color: var(--tx3); }
+  .ln.pending .tx { color: var(--tx3); }
+  .steps { border-top: 1px solid var(--line); padding: 8px 14px; display: flex; flex-direction: column; gap: 3px; }
+  .steps:empty { display: none; }
+  .sp { display: flex; gap: 6px; font-size: 12px; color: #c9ced8; }
+  .sp i { font-style: normal; width: 14px; text-align: center; flex: none; }
+  .sp.running i { color: var(--amber); } .sp.done i { color: var(--green); } .sp.failed i { color: var(--red); }
+  .sp.cancelled { color: #8b92a0; } .sp small { color: #8b92a0; }
+  .err { color: #fca5a5; padding: 0 14px 8px; font-size: 12px; }
+  .err:empty { display: none; }
+  .ctl { display: flex; gap: 8px; align-items: center; padding: 10px 14px; border-top: 1px solid var(--line); }
+  .btn { border: 1px solid #3a4150; background: #232833; color: var(--tx); border-radius: 8px; padding: 7px 14px;
+    cursor: pointer; font: inherit; font-size: 13px; font-weight: 600; }
+  .btn.primary { background: var(--blue); border-color: var(--blue); }
+  .btn.danger { background: #3b1d22; border-color: #7f1d1d; }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .lvl { flex: 1; height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; }
+  .lvl span { display: block; height: 100%; width: 0; background: var(--green); transition: width .08s; }
+  .txt { display: flex; gap: 6px; padding: 0 14px 12px; }
+  .txt input { flex: 1; min-width: 0; background: #1b1f28; border: 1px solid var(--line2); color: var(--tx);
+    border-radius: 8px; padding: 7px 9px; font: inherit; font-size: 13px; outline: none; }
+  .txt input:focus { border-color: var(--blue); }
+  .hint { color: var(--tx3); font-size: 12px; padding: 0 14px 12px; margin: 0; }
+  .hint b { color: var(--tx2); font-weight: 600; }
+</style>
+</head>
+<body>
+<header>
+  <h1>EspoCRM voice guide: live demo</h1>
+  <span class="timer" id="timer" title="Time left in this demo session"></span>
+  <span class="conn" id="conn"><i></i><span>Connecting…</span></span>
+</header>
+
+<div class="wrap">
+  <section class="stage">
+    <div class="screen" id="screenBox">
+      <canvas id="screen" width="1440" height="900"></canvas>
+      <div class="placeholder" id="placeholder">Connecting to the demo browser…</div>
+      <span class="badge">VIEW ONLY</span>
+      <div class="toast" id="toast">View only. Talk or type to the guide instead.</div>
+      <div class="blocker" id="blocker" hidden>
+        <p id="blockMsg"></p>
+        <button class="btn primary" id="retry">Try again</button>
+      </div>
+    </div>
+    <p class="note">This is a live view of the browser the guide controls on the server. It is view only: your clicks are not sent to it.</p>
+  </section>
+
+  <aside class="side st-idle" id="side">
+    <div class="hdr"><span class="dot"></span><b>Voice guide</b><span class="st" id="st">Not connected</span></div>
+    <div class="lines" id="lines"></div>
+    <div class="steps" id="steps"></div>
+    <div class="err" id="err"></div>
+    <div class="ctl">
+      <button class="btn primary" id="start" disabled>Start</button>
+      <button class="btn" id="mute" disabled>Mute</button>
+      <div class="lvl" title="Microphone level"><span id="lvl"></span></div>
+    </div>
+    <div class="txt"><input id="input" placeholder="Or type a message…" disabled><button class="btn" id="send" disabled>Send</button></div>
+    <p class="hint"><b>Headphones recommended</b>, so the guide doesn't hear itself or background noise.
+      You can interrupt at any time: correct a value, ask a question, or say "wait". For unusual names or
+      numbers, typing them here works too.</p>
+  </aside>
+</div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const el = {
+    conn: $('conn'), canvas: $('screen'), placeholder: $('placeholder'), toast: $('toast'), side: $('side'),
+    st: $('st'), lines: $('lines'), steps: $('steps'), err: $('err'),
+    start: $('start'), mute: $('mute'), lvl: $('lvl'), input: $('input'), send: $('send'),
+    timer: $('timer'), blocker: $('blocker'), blockMsg: $('blockMsg'), retry: $('retry'),
+  };
+  const ctx = el.canvas.getContext('2d');
+  const S = {
+    ws: null, lines: new Map(), steps: new Map(), seq: 0, drawn: 0, retry: 0,
+    ready: false, voice: false, token: '', endsAt: 0, final: false, // from the server
+    connecting: false, pc: null, mic: null, audioEl: null, muted: false, live: false, raf: 0, audioCtx: null,
+  };
+
+  // ------------------------------------------------------------------ server connection
+  // The page's query string (?code=...) is passed on, so the WebSocket is checked the same way.
+  const WS_URL = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws' + location.search;
+
+  function connect() {
+    const ws = new WebSocket(WS_URL);
+    S.ws = ws;
+    ws.binaryType = 'blob';
+    ws.onopen = () => { S.retry = 0; setConn('live', 'Connected'); controls(); };
+    ws.onmessage = (e) => (typeof e.data === 'string' ? onMessage(JSON.parse(e.data)) : drawFrame(e.data));
+    ws.onclose = (e) => {
+      if (S.live) { teardown(); setStatus('idle', 'Not connected'); }  // the server ends the call when we leave
+      S.token = '';
+      if (FINAL_CLOSE[e.code]) return block(e.reason || FINAL_CLOSE[e.code], e.code !== 4401);
+      setConn('off', 'Disconnected, retrying…');
+      controls();
+      S.retry = Math.min(S.retry + 1, 5);
+      setTimeout(connect, 1000 * S.retry);
+    };
+  }
+
+  // Close codes the server uses when reconnecting would not help (see server.py).
+  const FINAL_CLOSE = {
+    4401: 'This demo needs an access code. Please use the full link you were given.',
+    4408: 'The demo session has ended.',
+    4409: 'The demo is in use by someone else. Please try again in a few minutes.',
+  };
+
+  function block(text, canRetry) {
+    S.final = true;
+    el.blockMsg.textContent = text;
+    el.retry.hidden = !canRetry;
+    el.blocker.hidden = false;
+    el.timer.textContent = '';
+    setConn('off', 'Not connected');
+    controls();
+  }
+  el.retry.onclick = () => location.reload();
+
+  // Countdown to the session time limit; the server enforces it, this only shows it.
+  setInterval(() => {
+    if (!S.endsAt || S.final) return;
+    const s = Math.max(0, Math.round((S.endsAt - Date.now()) / 1000));
+    el.timer.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} left`;
+    el.timer.classList.toggle('low', s <= 60);
+  }, 1000);
+
+  function send(msg) {
+    if (S.ws && S.ws.readyState === WebSocket.OPEN) S.ws.send(JSON.stringify(msg));
+  }
+
+  function controls() {
+    const open = !S.final && !!S.ws && S.ws.readyState === WebSocket.OPEN && !!S.token;
+    el.start.disabled = S.connecting || (!S.live && !(open && S.ready && S.voice));
+    el.start.title = S.voice ? '' : 'Voice is off on this server';
+    el.input.disabled = el.send.disabled = !open;
+  }
+
+  function setConn(state, text) {
+    el.conn.className = 'conn ' + state;
+    el.conn.querySelector('span').textContent = text;
+  }
+
+  // Frames are JPEGs. Decoding is async, so a counter drops a frame that finishes after a newer one.
+  async function drawFrame(blob) {
+    const n = ++S.seq;
+    let bmp;
+    try { bmp = await createImageBitmap(blob); } catch (_) { return; }
+    if (n < S.drawn) { bmp.close(); return; }
+    S.drawn = n;
+    if (el.canvas.width !== bmp.width || el.canvas.height !== bmp.height) {
+      el.canvas.width = bmp.width; el.canvas.height = bmp.height;
+    }
+    ctx.drawImage(bmp, 0, 0);
+    bmp.close();
+    el.placeholder.hidden = true;
+  }
+
+  function onMessage(m) {
+    switch (m.kind) {
+      case 'hello':
+        S.ready = m.ready; S.voice = m.voice; S.token = m.token;
+        S.endsAt = Date.now() + m.seconds_left * 1000;
+        if (!m.ready) el.placeholder.textContent = 'The demo browser is starting…';
+        if (!m.voice) setErr('Voice is off on this server (no OpenAI key). The live view still works.');
+        return controls();
+      case 'ready': S.ready = true; return controls();
+      case 'status': return setStatus(m.state, m.text);
+      case 'line': return line(m);
+      case 'step': return step(m);
+      case 'error': return setErr(m.text);
+      case 'call_ended':
+        teardown(); setStatus('idle', 'Not connected');
+        if (m.text) setErr(m.text);
+        return;
+    }
+  }
+
+  // ------------------------------------------------------------------ voice (WebRTC)
+  // The browser talks to OpenAI directly for audio. The server only sets up the call (POST
+  // /session) and runs the agent over its own sideband connection to the same call.
+  async function startCall() {
+    setErr('');
+    if (!window.isSecureContext) return setErr('The microphone needs HTTPS (or localhost).');
+    S.connecting = true;
+    controls();
+    setStatus('thinking', 'Connecting…');
+    try {
+      const mic = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+      S.mic = mic;
+      meter(mic);
+      const pc = new RTCPeerConnection();
+      S.pc = pc;
+      S.audioEl = new Audio();
+      S.audioEl.autoplay = true;
+      pc.ontrack = (e) => { S.audioEl.srcObject = e.streams[0]; };
+      pc.addTrack(mic.getAudioTracks()[0], mic);
+      // Playback events describe what this browser is actually playing. The server uses them to
+      // click only after the sentence announcing the click has finished.
+      const dc = pc.createDataChannel('oai-events');
+      dc.onmessage = (e) => {
+        try {
+          const ev = JSON.parse(e.data);
+          if (ev.type && ev.type.startsWith('output_audio_buffer.')) send({ type: 'audio_event', event: ev });
+        } catch (_) {}
+      };
+      pc.onconnectionstatechange = () => {
+        send({ type: 'rtc_state', state: pc.connectionState });
+        if (['failed', 'disconnected'].includes(pc.connectionState) && S.live) {
+          setErr('Audio connection lost. Press Start to reconnect.');
+          stopCall();
+        }
+      };
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      const res = await fetch('/session' + location.search, {
+        method: 'POST', headers: { 'Content-Type': 'application/sdp', 'X-Session-Token': S.token }, body: offer.sdp,
+      });
+      if (!res.ok) {
+        let msg = res.status + ' ' + res.statusText;
+        try { msg = (await res.json()).error || msg; } catch (_) {}
+        throw new Error(msg);
+      }
+      await pc.setRemoteDescription({ type: 'answer', sdp: await res.text() });
+      S.live = true;
+      el.start.textContent = 'End';
+      el.start.classList.replace('primary', 'danger');
+      el.mute.disabled = false;
+      setStatus('listening', 'Listening');
+    } catch (e) {
+      setErr(String(e && e.message ? e.message : e));
+      setStatus('error', 'Not connected');
+      teardown();
+    } finally {
+      S.connecting = false;
+      controls();
+    }
+  }
+
+  function teardown() {
+    try { S.pc && S.pc.close(); } catch (_) {}
+    if (S.mic) S.mic.getTracks().forEach((t) => t.stop());
+    if (S.audioEl) S.audioEl.srcObject = null;
+    cancelAnimationFrame(S.raf);
+    try { S.audioCtx && S.audioCtx.close(); } catch (_) {}
+    el.lvl.style.width = '0';
+    S.pc = null; S.mic = null; S.audioEl = null; S.audioCtx = null; S.live = false; S.muted = false;
+    el.start.textContent = 'Start';
+    el.start.classList.replace('danger', 'primary');
+    el.mute.disabled = true;
+    el.mute.textContent = 'Mute';
+    controls();
+  }
+
+  function stopCall() {
+    teardown();
+    setStatus('idle', 'Not connected');
+    send({ type: 'end_call' });
+  }
+
+  function toggleMute() {
+    if (!S.mic) return;
+    S.muted = !S.muted;
+    S.mic.getAudioTracks().forEach((t) => { t.enabled = !S.muted; });
+    el.mute.textContent = S.muted ? 'Unmute' : 'Mute';
+  }
+
+  function meter(stream) {
+    try {
+      const ac = new AudioContext();
+      S.audioCtx = ac;
+      const an = ac.createAnalyser();
+      an.fftSize = 512;
+      ac.createMediaStreamSource(stream).connect(an);
+      const buf = new Uint8Array(an.fftSize);
+      const tick = () => {
+        an.getByteTimeDomainData(buf);
+        let sum = 0;
+        for (const v of buf) sum += (v - 128) * (v - 128);
+        const rms = Math.sqrt(sum / buf.length) / 128;
+        el.lvl.style.width = (S.muted ? 0 : Math.min(100, rms * 400)) + '%';
+        S.raf = requestAnimationFrame(tick);
+      };
+      tick();
+    } catch (_) {}
+  }
+
+  function sendText() {
+    const t = el.input.value.trim();
+    if (!t) return;
+    el.input.value = '';
+    setErr('');
+    send({ type: 'text', text: t });
+  }
+
+  el.start.onclick = () => (S.live ? stopCall() : startCall());
+  el.mute.onclick = toggleMute;
+  el.send.onclick = sendText;
+  el.input.addEventListener('keydown', (e) => { if (e.key === 'Enter') sendText(); });
+
+  // ------------------------------------------------------------------ rendering
+  function setStatus(state, text) {
+    el.side.className = el.side.className.replace(/\bst-\w+/g, '').trim() + ' st-' + state;
+    el.st.textContent = text || state;
+  }
+  function setErr(t) { el.err.textContent = t || ''; }
+
+  function trim(container, map, max) {
+    while (container.children.length > max) {
+      const first = container.firstChild;
+      for (const [k, v] of map) if (v === first) map.delete(k);
+      first.remove();
+    }
+  }
+
+  function line(m) {
+    let row = S.lines.get(m.id);
+    if (!row) {
+      row = document.createElement('div');
+      row.className = 'ln ' + m.who;
+      const who = document.createElement('span');
+      who.className = 'who';
+      who.textContent = m.who === 'agent' ? 'Guide:' : 'You:';
+      const tx = document.createElement('span');
+      tx.className = 'tx';
+      row.append(who, tx);
+      el.lines.appendChild(row);
+      S.lines.set(m.id, row);
+      trim(el.lines, S.lines, 40);
+    }
+    const tx = row.querySelector('.tx');
+    // The first delta replaces the "…" placeholder; later deltas append.
+    if (m.text != null) tx.textContent = m.append && !row.classList.contains('pending') ? tx.textContent + m.text : m.text;
+    row.classList.toggle('pending', !!m.pending);
+    if (m.cut) row.classList.add('cut');
+    el.lines.scrollTop = el.lines.scrollHeight;
+  }
+
+  const ICON = { running: '●', done: '✓', failed: '✕', cancelled: '⏸' };
+  function step(m) {
+    let row = S.steps.get(m.id);
+    if (!row) {
+      row = document.createElement('div');
+      el.steps.appendChild(row);
+      S.steps.set(m.id, row);
+      trim(el.steps, S.steps, 8);
+    }
+    row.className = 'sp ' + m.state;
+    row.innerHTML = '';
+    const i = document.createElement('i');
+    i.textContent = ICON[m.state] || '•';
+    const s = document.createElement('span');
+    s.textContent = m.label;
+    if (m.detail) {
+      const d = document.createElement('small');
+      d.textContent = ' — ' + m.detail;
+      s.appendChild(d);
+    }
+    row.append(i, s);
+  }
+
+  // ------------------------------------------------------------------ view-only hint
+  let toastTimer = 0;
+  el.canvas.addEventListener('click', () => {
+    el.toast.classList.add('on');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.toast.classList.remove('on'), 1800);
+  });
+
+  connect();
+})();
+</script>
+</body>
+</html>
