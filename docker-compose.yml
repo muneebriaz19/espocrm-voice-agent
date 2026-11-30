@@ -1,0 +1,12 @@
+services:
+  app:
+    build: .                      # build the image from the Dockerfile in this folder
+    image: espocrm-voice-agent
+    env_file: .env                # OPENAI_API_KEY and ACCESS_CODE, read at run time
+    ports:
+      - "8000:8000"               # PC/server port 8000 -> container port 8000
+    init: true                    # same as --init: cleans up Chromium child processes
+    ipc: host                     # same as --ipc=host: Chromium needs shared memory
+    restart: unless-stopped       # restart after a crash or server reboot
+    volumes:
+      - ./traces:/app/traces      # keep trace files outside the container
