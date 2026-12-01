@@ -122,7 +122,7 @@
 <body>
 <header>
   <h1>EspoCRM voice guide<span class="sub">: live demo</span></h1>
-  <span class="timer" id="timer" title="Time left in this demo session"></span>
+  <span class="timer" id="timer"></span>
   <span class="conn" id="conn"><i></i><span>Connecting…</span></span>
 </header>
 
@@ -135,7 +135,6 @@
       <div class="toast" id="toast">View only. Talk or type to the guide instead.</div>
       <div class="blocker" id="blocker" hidden>
         <p id="blockMsg"></p>
-        <button class="btn primary" id="retry">Try again</button>
       </div>
     </div>
     <p class="note"><span class="wide">This is a live view of the browser the guide controls on the server. It is view only: your clicks are not sent to it.</span><span class="narrow">Live view, view only. Pinch to zoom in, or turn your phone sideways for a bigger view.</span></p>
@@ -165,12 +164,13 @@
     conn: $('conn'), canvas: $('screen'), placeholder: $('placeholder'), toast: $('toast'), side: $('side'),
     st: $('st'), lines: $('lines'), steps: $('steps'), err: $('err'),
     start: $('start'), mute: $('mute'), lvl: $('lvl'), input: $('input'), send: $('send'),
-    timer: $('timer'), blocker: $('blocker'), blockMsg: $('blockMsg'), retry: $('retry'),
+    timer: $('timer'), blocker: $('blocker'), blockMsg: $('blockMsg'),
   };
   const ctx = el.canvas.getContext('2d');
   const S = {
     ws: null, lines: new Map(), steps: new Map(), seq: 0, drawn: 0, retry: 0,
-    ready: false, voice: false, token: '', endsAt: 0, final: false, // from the server
+    ready: false, voice: false, token: '', minutes: 0, endsAt: 0, final: false, // from the server
+    busy: false, mine: false, // a call is running; it is this tab's call
     connecting: false, pc: null, mic: null, audioEl: null, muted: false, live: false, raf: 0, audioCtx: null,
   };
 
@@ -185,9 +185,10 @@
     ws.onopen = () => { S.retry = 0; setConn('live', 'Connected'); controls(); };
     ws.onmessage = (e) => (typeof e.data === 'string' ? onMessage(JSON.parse(e.data)) : drawFrame(e.data));
     ws.onclose = (e) => {
-      if (S.live) { teardown(); setStatus('idle', 'Not connected'); }  // the server ends the call when we leave
-      S.token = '';
-      if (FINAL_CLOSE[e.code]) return block(e.reason || FINAL_CLOSE[e.code], e.code !== 4401);
+      if (S.live) teardown();  // the server ends the call when we leave
+      S.token = ''; S.busy = false; S.mine = false;
+      idleStatus();
+      if (e.code === 4401) return block(e.reason || 'This demo needs an access code. Please use the full link you were given.');
       setConn('off', 'Disconnected, retrying…');
       controls();
       S.retry = Math.min(S.retry + 1, 5);
@@ -195,41 +196,52 @@
     };
   }
 
-  // Close codes the server uses when reconnecting would not help (see server.py).
-  const FINAL_CLOSE = {
-    4401: 'This demo needs an access code. Please use the full link you were given.',
-    4408: 'The demo session has ended.',
-    4409: 'The demo is in use by someone else. Please try again in a few minutes.',
-  };
-
-  function block(text, canRetry) {
+  // A wrong or missing access code (close code 4401): reconnecting would not help.
+  function block(text) {
     S.final = true;
     el.blockMsg.textContent = text;
-    el.retry.hidden = !canRetry;
     el.blocker.hidden = false;
     el.timer.textContent = '';
     setConn('off', 'Not connected');
     controls();
   }
-  el.retry.onclick = () => location.reload();
 
-  // Countdown to the session time limit; the server enforces it, this only shows it.
-  setInterval(() => {
-    if (!S.endsAt || S.final) return;
-    const s = Math.max(0, Math.round((S.endsAt - Date.now()) / 1000));
-    el.timer.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} left`;
-    el.timer.classList.toggle('low', s <= 60);
-  }, 1000);
+  // A call's time runs from Start. The server enforces the limit; this only shows it.
+  const mmss = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  function tick() {
+    if (S.final) return;
+    let text = '', title = '', low = false;
+    if (S.live && S.endsAt) {
+      const s = Math.max(0, Math.round((S.endsAt - Date.now()) / 1000));
+      [text, title, low] = [mmss(s) + ' left', 'Time left in this call', s <= 60];
+    } else if (S.minutes) {
+      [text, title] = [`${S.minutes} min per call`, 'The time starts when you press Start.'];
+    }
+    el.timer.textContent = text;
+    el.timer.title = title;
+    el.timer.classList.toggle('low', low);
+  }
+  setInterval(tick, 1000);
 
   function send(msg) {
     if (S.ws && S.ws.readyState === WebSocket.OPEN) S.ws.send(JSON.stringify(msg));
   }
 
+  // Only one call runs at a time. While someone else's runs, this tab can watch and Start says "In use".
   function controls() {
     const open = !S.final && !!S.ws && S.ws.readyState === WebSocket.OPEN && !!S.token;
-    el.start.disabled = S.connecting || (!S.live && !(open && S.ready && S.voice));
-    el.start.title = S.voice ? '' : 'Voice is off on this server';
+    const taken = S.busy && !S.mine && !S.live;
+    el.start.textContent = S.live ? 'End' : taken ? 'In use' : 'Start';
+    el.start.classList.toggle('primary', !S.live);
+    el.start.classList.toggle('danger', S.live);
+    el.start.disabled = S.connecting || (!S.live && !(open && S.ready && S.voice && !S.busy));
+    el.start.title = taken ? 'Someone else is in a call. You can watch; Start works again when they finish.'
+      : S.voice ? '' : 'Voice is off on this server';
     el.input.disabled = el.send.disabled = !open;
+  }
+
+  function idleStatus() {
+    if (!S.live && !S.connecting) setStatus('idle', S.busy && !S.mine ? 'Someone else is in a call' : 'Not connected');
   }
 
   function setConn(state, text) {
@@ -255,18 +267,27 @@
   function onMessage(m) {
     switch (m.kind) {
       case 'hello':
-        S.ready = m.ready; S.voice = m.voice; S.token = m.token;
-        S.endsAt = Date.now() + m.seconds_left * 1000;
+        S.ready = m.ready; S.voice = m.voice; S.token = m.token; S.minutes = m.minutes;
+        S.busy = m.busy; S.mine = m.mine;
+        tick(); idleStatus();
         if (!m.ready) el.placeholder.textContent = 'The demo browser is starting…';
         if (!m.voice) setErr('Voice is off on this server (no OpenAI key). The live view still works.');
         return controls();
+      case 'busy': {
+        const othersEnded = S.busy && !S.mine && !m.busy;  // their "in use" message is stale now
+        S.busy = m.busy; S.mine = m.mine;
+        if (othersEnded) setErr('');
+        idleStatus();
+        return controls();
+      }
+      case 'clock': S.endsAt = Date.now() + m.seconds_left * 1000; return tick();
       case 'ready': S.ready = true; return controls();
       case 'status': return setStatus(m.state, m.text);
       case 'line': return line(m);
       case 'step': return step(m);
       case 'error': return setErr(m.text);
       case 'call_ended':
-        teardown(); setStatus('idle', 'Not connected');
+        teardown(); idleStatus();
         if (m.text) setErr(m.text);
         return;
     }
@@ -321,8 +342,6 @@
       }
       await pc.setRemoteDescription({ type: 'answer', sdp: await res.text() });
       S.live = true;
-      el.start.textContent = 'End';
-      el.start.classList.replace('primary', 'danger');
       el.mute.disabled = false;
       setStatus('listening', 'Listening');
     } catch (e) {
@@ -343,8 +362,6 @@
     try { S.audioCtx && S.audioCtx.close(); } catch (_) {}
     el.lvl.style.width = '0';
     S.pc = null; S.mic = null; S.audioEl = null; S.audioCtx = null; S.live = false; S.muted = false;
-    el.start.textContent = 'Start';
-    el.start.classList.replace('danger', 'primary');
     el.mute.disabled = true;
     el.mute.textContent = 'Mute';
     controls();

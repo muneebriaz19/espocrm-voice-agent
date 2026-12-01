@@ -136,9 +136,9 @@ needs HTTPS.
 |---|---|---|
 | `ACCESS_CODE` | random per start | Visitors need `?code=...` in the link. If unset, a new code is printed at each start. |
 | `PORT` | `8000` | The server listens on `0.0.0.0:PORT`. |
-| `SESSION_MINUTES` | `10` | A visit ends after this long. |
+| `SESSION_MINUTES` | `10` | A call ends this long after Start. |
 | `HEADLESS` | `true` | `false` also shows the server's browser window, for debugging. |
-| `TRACE_DIR` | `traces` | Where trace files go. Each visit gets its own. |
+| `TRACE_DIR` | `traces` | Where trace files go. Each call gets its own. |
 
 The model settings (`REALTIME_MODEL`, `REALTIME_VOICE` and the rest) are the same as in local mode.
 See `.env.example`.
@@ -152,7 +152,7 @@ See `.env.example`.
         │ JPEG frames,          │ POST /session: SDP offer          │ (events, tool calls)
         │ captions, steps       │ WS /ws: typed text, playback      │
  ┌──────┴───────────────────────▼───────────────────────────────────┴──────┐
- │ server.py      access code, one visitor at a time, time limit, reset    │
+ │ server.py      access code, one call at a time, limits, reset           │
  │ realtime.py, espo.py, tools.py, prompt.py: the same as local mode       │
  │ screencast.py  CDP Page.startScreencast of the headless browser         │
  │      │ clicks and typing                       ▲ frames                 │
@@ -176,11 +176,14 @@ See `.env.example`.
 - **Safety and cost.**
   - Every endpoint except `/health` checks the access code, in constant time. The code is masked
     in the server log. Without `ACCESS_CODE` the server makes up a random code, so it never runs open.
-  - Only one visitor at a time; a second one sees "demo in use". A per-tab token ties `/session` to
-    the visitor who holds the slot.
-  - A visit ends after `SESSION_MINUTES`. The call stops cleanly and the page says so.
-  - However a visit ends (time limit, Stop, tab closed), any open form is cancelled and the browser
-    returns to the CRM home page, so the next visitor starts clean.
+  - Anyone with the code can open the page and watch the live view. Only one voice call runs at a
+    time: Start takes the lock. While a call runs, other visitors can watch and their Start button
+    shows "In use". Captions and steps go only to the caller. A per-tab token ties `/session` to the
+    tab's WebSocket.
+  - The lock is released when the call ends: End, the tab closes, `SESSION_MINUTES` pass since
+    Start, or 60 seconds go by without audio or messages. The page says why the call ended.
+  - After every call any open form is cancelled and the browser returns to the CRM home page, so
+    the next caller starts clean.
   - `/health` returns 200 once the browser is logged in and ready, and 503 before that.
 
 ## Deployment
@@ -231,7 +234,7 @@ The two `tests/` files need no network, browser or API key.
   transcription of single letters is still the weakest link. The text box is the fallback.
 - **You and the agent can click at the same time** in local mode. The agent re-reads the screen
   and recovers through `get_screen`. In hosted mode the view is view-only.
-- **One shared browser.** Hosted mode serves one visitor at a time. The demo is public and shared,
+- **One shared browser.** Hosted mode runs one call at a time. The demo is public and shared,
   so other people's test contacts trigger duplicate warnings.
 
 ## Layout

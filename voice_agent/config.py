@@ -22,7 +22,7 @@ class Config:
     port: int = 8000
     headless: bool = True
     access_code: str = ""
-    session_minutes: float = 10
+    session_minutes: float = 10  # longest call; the time runs from Start
 
     @property
     def is_reasoning_model(self) -> bool:

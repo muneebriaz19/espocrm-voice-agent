@@ -141,6 +141,11 @@ class VoiceSession:
     def audio_playing(self) -> bool:
         return bool(self._audio_started - self._audio_finished)
 
+    @property
+    def busy(self) -> bool:
+        """Someone is talking or the agent is working, so the call isn't idle."""
+        return self.user_speaking or self._agent_doing() is not None
+
     # ---------------------------------------------------------------- lifecycle
 
     def _session_config(self) -> dict:
