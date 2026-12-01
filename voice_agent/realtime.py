@@ -234,7 +234,8 @@ class VoiceSession:
             raise
         except Exception as e:
             self.tr.say("ERROR", f"sideband connection: {e!r}")
-            self.ui.post("error", text=f"Realtime connection error: {e}")
+            # The details stay in the trace; provider messages are not meant for visitors.
+            self.ui.post("error", text="Lost the connection to the voice service. Press End, then Start to try again.")
         finally:
             if self.conn is mine:  # don't clear a newer call's connection
                 self.conn = None
@@ -378,7 +379,8 @@ class VoiceSession:
             if err.get("code") in BENIGN_ERRORS or str(err.get("event_id") or "").startswith(DELETE_EVENT_PREFIX):
                 return
             self.tr.say("ERROR", f"{err.get('code')}: {err.get('message')}")
-            self.ui.post("error", text=err.get("message") or "Realtime error")
+            self.ui.post("error", text="The voice service had a problem. If the guide stops responding, "
+                                       "press End, then Start.")
 
         elif t == "input_audio_buffer.speech_started":
             # Hold, don't cancel: the server already stopped the agent's audio, but whether this
@@ -582,11 +584,18 @@ class VoiceSession:
             self.ui.status(*s)
 
 
+_EXCEPTION_TEXT = re.compile(r"^\w*(Error|Exception)\b")  # "TimeoutError: ...", from an exception
+
+
 def _detail(result: dict) -> str:
+    """The short note next to a step in the UI. The model still gets the full result."""
     if result.get("status") in ("saved", "changes_saved", "duplicate_warning", "not_executed", "not_saved"):
         return result["status"].replace("_", " ")
     if result.get("error"):
-        return str(result["error"])[:90]
+        err = str(result["error"])
+        if _EXCEPTION_TEXT.match(err):
+            return "something went wrong on screen"  # the exception itself is in the trace
+        return err[:90]
     if result.get("not_applied_user_interrupted"):
         return "stopped early: you interrupted"
     if result.get("failed"):

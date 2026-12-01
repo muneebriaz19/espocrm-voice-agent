@@ -236,7 +236,7 @@
     el.start.classList.toggle('danger', S.live);
     el.start.disabled = S.connecting || (!S.live && !(open && S.ready && S.voice && !S.busy));
     el.start.title = taken ? 'Someone else is in a call. You can watch; Start works again when they finish.'
-      : S.voice ? '' : 'Voice is off on this server';
+      : S.voice ? '' : "Voice isn't available on this demo right now";
     el.input.disabled = el.send.disabled = !open;
   }
 
@@ -271,7 +271,7 @@
         S.busy = m.busy; S.mine = m.mine;
         tick(); idleStatus();
         if (!m.ready) el.placeholder.textContent = 'The demo browser is starting…';
-        if (!m.voice) setErr('Voice is off on this server (no OpenAI key). The live view still works.');
+        if (!m.voice) setErr("Voice isn't available on this demo right now. You can still watch the live view.");
         return controls();
       case 'busy': {
         const othersEnded = S.busy && !S.mine && !m.busy;  // their "in use" message is stale now
@@ -298,7 +298,8 @@
   // /session) and runs the agent over its own sideband connection to the same call.
   async function startCall() {
     setErr('');
-    if (!window.isSecureContext) return setErr('The microphone needs HTTPS (or localhost).');
+    if (!window.isSecureContext) return setErr('The microphone only works on a secure link. Open the demo with https:// and try again.');
+    if (!navigator.mediaDevices || !window.RTCPeerConnection) return setErr(NO_MIC_SUPPORT);
     S.connecting = true;
     controls();
     setStatus('thinking', 'Connecting…');
@@ -332,26 +333,53 @@
       };
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
-      const res = await fetch('/session' + location.search, {
-        method: 'POST', headers: { 'Content-Type': 'application/sdp', 'X-Session-Token': S.token }, body: offer.sdp,
-      });
+      let res;
+      try {
+        res = await fetch('/session' + location.search, {
+          method: 'POST', headers: { 'Content-Type': 'application/sdp', 'X-Session-Token': S.token }, body: offer.sdp,
+        });
+      } catch (_) {
+        throw new Friendly("Couldn't reach the demo server. Check your connection and try again.");
+      }
       if (!res.ok) {
-        let msg = res.status + ' ' + res.statusText;
+        // The server's messages are written for visitors. Anything else (a proxy's error page) is not.
+        let msg = `The call couldn't start (error ${res.status}). Please try again in a moment.`;
         try { msg = (await res.json()).error || msg; } catch (_) {}
-        throw new Error(msg);
+        throw new Friendly(msg);
       }
       await pc.setRemoteDescription({ type: 'answer', sdp: await res.text() });
       S.live = true;
       el.mute.disabled = false;
       setStatus('listening', 'Listening');
     } catch (e) {
-      setErr(String(e && e.message ? e.message : e));
+      if (!(e instanceof Friendly)) console.error(e);  // the technical details, for whoever debugs
+      setErr(startError(e));
       setStatus('error', 'Not connected');
       teardown();
     } finally {
       S.connecting = false;
       controls();
     }
+  }
+
+  // An error whose message is already written for the visitor.
+  class Friendly extends Error {}
+  // In-app browsers (a link opened inside a mail or chat app) often have no microphone access.
+  const NO_MIC_SUPPORT = "This browser can't use the microphone here. Open the link in Chrome, Edge, Firefox or Safari.";
+
+  function startError(e) {
+    if (e instanceof Friendly) return e.message;
+    switch (e && e.name) {  // getUserMedia and WebRTC errors
+      case 'NotAllowedError': case 'SecurityError':
+        return 'Microphone access was blocked. Allow the microphone for this site (the icon in the address bar), then press Start again.';
+      case 'NotFoundError': case 'OverconstrainedError':
+        return 'No microphone was found. Connect one, then press Start again.';
+      case 'NotReadableError': case 'AbortError':
+        return 'The microphone could not be opened. Another app may be using it. Close that app, then press Start again.';
+      case 'NotSupportedError':
+        return NO_MIC_SUPPORT;
+    }
+    return "The call couldn't start. Please try again, or reload the page.";
   }
 
   function teardown() {

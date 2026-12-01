@@ -49,6 +49,7 @@ IDLE_SECONDS = 60  # a call with no audio or messages for this long is ended, fr
 CLOSE_BAD_CODE = 4401  # access code missing or wrong
 
 IN_USE = "Someone else is in a call right now. You can watch, and press Start when they finish."
+NO_VOICE = "Voice isn't available on this demo right now. You can still watch the live view."
 
 DENIED_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>Access code needed</title>
@@ -63,6 +64,18 @@ class Refused(Exception):
     def __init__(self, status: int, message: str):
         super().__init__(message)
         self.status = status
+
+
+def call_error_text(e: Exception) -> str:
+    """What a visitor sees when a call can't start. Never the exception's own text: provider
+    messages can name the project, the quota or part of the API key. The server log has the details."""
+    if isinstance(e, openai.RateLimitError):
+        return "The voice service is busy right now. Please try again in a minute."
+    if isinstance(e, openai.APIConnectionError):  # includes timeouts
+        return "Couldn't reach the voice service. Please try again in a moment."
+    if isinstance(e, (openai.AuthenticationError, openai.PermissionDeniedError)):
+        return "Voice isn't available on this demo right now. Please tell the person who shared the link."
+    return "The call couldn't start. Please try again in a moment."
 
 
 class Viewer:
@@ -418,19 +431,17 @@ async def create_session(request: Request) -> Response:
     if not h.ready:
         return JSONResponse({"error": "The demo browser is still starting. Try again in a moment."}, 503)
     if not h.cfg.openai_api_key:
-        return JSONResponse({"error": "The server has no OPENAI_API_KEY, so voice is off."}, 503)
+        return JSONResponse({"error": NO_VOICE}, 503)  # OPENAI_API_KEY is not set
     body = await request.body()
     if len(body) > 50_000 or not body.startswith(b"v=0"):
-        return JSONResponse({"error": "Expected a WebRTC SDP offer."}, 400)
+        return JSONResponse({"error": "The browser sent an unexpected call request. Reload the page and try again."}, 400)
     try:
         answer = await h.start_call(viewer, body.decode())  # takes the one-call lock
     except Refused as e:
         return JSONResponse({"error": str(e)}, e.status)
-    except openai.AuthenticationError:
-        return JSONResponse({"error": "OpenAI rejected the server's API key."}, 502)
-    except openai.APIError as e:
-        h.tr.say("ERROR", f"start call: {e!r}")
-        return JSONResponse({"error": f"OpenAI error: {e}"}, 502)
+    except Exception as e:
+        h.tr.say("ERROR", f"start call: {e!r}")  # e.g. an AuthenticationError means OPENAI_API_KEY is bad
+        return JSONResponse({"error": call_error_text(e)}, 502)
     return Response(answer, media_type="application/sdp")
 
 
