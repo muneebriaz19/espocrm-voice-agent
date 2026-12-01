@@ -10,13 +10,17 @@
     --bg: #0d1016; --panel: #151922; --line: #262b35; --line2: #343a46;
     --tx: #e7e9ee; --tx2: #a7adba; --tx3: #7d8493;
     --blue: #2563eb; --green: #22c55e; --sky: #38bdf8; --violet: #a78bfa; --amber: #f5a623; --red: #ef4444;
+    /* The live view's width: as wide as the window's height allows (the view is 16:10). */
+    --screen-w: calc((100vh - 150px) * 1.6);
   }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
   html, body { margin: 0; height: 100%; }
   body { background: var(--bg); color: var(--tx); font: 14px/1.45 Inter, "Segoe UI", system-ui, sans-serif; }
 
-  header { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+  /* The side padding lines the header up with the centred content below it. */
+  header { display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--line);
+    padding: 12px max(16px, calc((100% - var(--screen-w) - 376px) / 2)); }
   header h1 { font-size: 15px; font-weight: 600; margin: 0; flex: 1; }
   .conn { font-size: 12px; color: var(--tx2); display: flex; align-items: center; gap: 6px; }
   .conn i { width: 8px; height: 8px; border-radius: 50%; background: var(--tx3); }
@@ -29,13 +33,14 @@
     font-size: 15px; }
   .blocker p { margin: 0; max-width: 460px; }
 
-  .wrap { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 16px; padding: 16px; align-items: start; }
-  @media (max-width: 960px) { .wrap { grid-template-columns: 1fr; } }
+  /* The view's column is no wider than the view, and both columns sit centred together,
+     so a wide window adds margin at the sides instead of a gap between them. */
+  .wrap { display: grid; grid-template-columns: minmax(0, var(--screen-w)) 360px; justify-content: center;
+    gap: 16px; padding: 16px; align-items: start; }
 
   .stage { min-width: 0; }
-  .screen { position: relative; width: min(100%, calc((100vh - 150px) * 1.6)); aspect-ratio: 1440 / 900;
+  .screen { position: relative; width: 100%; aspect-ratio: 1440 / 900;
     background: #1b1f28; border: 1px solid var(--line2); border-radius: 10px; overflow: hidden; }
-  @media (max-width: 960px) { .screen { width: 100%; } }
   .screen canvas { display: block; width: 100%; height: 100%; cursor: not-allowed; }
   .placeholder { position: absolute; inset: 0; display: grid; place-items: center; color: var(--tx3); font-size: 13px; }
   .badge { position: absolute; bottom: 10px; right: 10px; background: rgba(13,16,22,.82); color: var(--tx2);
@@ -89,11 +94,34 @@
   .txt input:focus { border-color: var(--blue); }
   .hint { color: var(--tx3); font-size: 12px; padding: 0 14px 12px; margin: 0; }
   .hint b { color: var(--tx2); font-weight: 600; }
+  .note .narrow { display: none; }
+
+  /* Narrow windows, tablets and phones: one column, the view first and the panel below it.
+     The view is as large as fits on screen, so a phone turned sideways shows all of it. */
+  @media (max-width: 960px) {
+    header { padding: 12px 16px; }
+    .wrap { grid-template-columns: minmax(0, 1fr); }
+    .screen { margin: 0 auto; width: min(100%, calc((100vh - 70px) * 1.6));
+      width: min(100%, calc((100svh - 70px) * 1.6)); }
+  }
+  @media (max-width: 600px) {
+    header { padding: 10px 8px; gap: 8px; }
+    header h1 { font-size: 14px; }
+    header h1 .sub { display: none; }
+    .badge { bottom: 5px; right: 5px; padding: 1px 5px; font-size: 9px; }
+    .wrap { padding: 8px; gap: 8px; }
+    .note { margin-top: 6px; }
+    .note .wide { display: none; }
+    .note .narrow { display: inline; }
+    .lines { height: 180px; }
+  }
+  /* iOS zooms the page into any focused text box under 16px. */
+  @media (pointer: coarse) { .txt input { font-size: 16px; } }
 </style>
 </head>
 <body>
 <header>
-  <h1>EspoCRM voice guide: live demo</h1>
+  <h1>EspoCRM voice guide<span class="sub">: live demo</span></h1>
   <span class="timer" id="timer" title="Time left in this demo session"></span>
   <span class="conn" id="conn"><i></i><span>Connecting…</span></span>
 </header>
@@ -110,7 +138,7 @@
         <button class="btn primary" id="retry">Try again</button>
       </div>
     </div>
-    <p class="note">This is a live view of the browser the guide controls on the server. It is view only: your clicks are not sent to it.</p>
+    <p class="note"><span class="wide">This is a live view of the browser the guide controls on the server. It is view only: your clicks are not sent to it.</span><span class="narrow">Live view, view only. Pinch to zoom in, or turn your phone sideways for a bigger view.</span></p>
   </section>
 
   <aside class="side st-idle" id="side">
