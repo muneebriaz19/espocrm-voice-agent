@@ -6,3 +6,4 @@ traces/
 .claude/
 CLAUDE.md
 .vscode/
+env.yaml
