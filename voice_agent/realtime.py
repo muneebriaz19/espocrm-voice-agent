@@ -292,21 +292,22 @@ class VoiceSession:
             self.tr.say("ACK", f"{text!r}: agreement, the pending action goes ahead")
         else:
             self._user_turn_started("speech", doing)
-            if text and any(c.isalpha() and not c.isascii() for c in text):  # ü, é, ß; not a curly ’
+            if text and ("@" in text or any(c.isalpha() and not c.isascii() for c in text)):  # email; ü, é, ß
                 await self._send_spelling_hint(text)
             self._schedule_response()
         self._refresh_status()
 
     async def _send_spelling_hint(self, text: str) -> None:
-        """The model hears sound, not spelling: spoken "Müller" and "Muller" sound alike to it. The
-        transcription model writes letters, so when it wrote special ones, pass them on as a hint."""
+        """The model hears sound, not spelling: spoken "Müller" and "Muller" sound alike to it, and an
+        email is easy to get wrong. The transcription model writes letters, so when it wrote special
+        ones or an email address, pass them on as a hint."""
         self.tr.say("HINT", f"spelling from the transcript: {text}")
         await self._send({"type": "conversation.item.create", "item": {
             "type": "message", "role": "system", "content": [{"type": "input_text", "text":
-                f'Speech-to-text of the user\'s last message: "{text}". It contains special letters. '
-                "If it gives a name, use those exact letters (Müller is not Muller), and if a field already "
-                "has the plain spelling, treat this as a correction. Then spell the name back, naming each "
-                "special letter."}]}})
+                f'Speech-to-text of the user\'s last message: "{text}". If it gives a name or an email, use '
+                "that spelling and keep special letters exactly (Müller is not Muller). If a field already has "
+                "a different spelling, treat this as a correction. Spell back names with special letters, "
+                "naming each mark."}]}})
 
     async def _transcript_timeout(self, item: str) -> None:
         await asyncio.sleep(5)
