@@ -6,12 +6,12 @@ types, and asks before saving. You can interrupt it, correct it or ask a questio
 
 ## Live demo
 
-**https://voice-agent-l55rqzcjoa-ew.a.run.app**
+**https://voice-agent-l55rqzcjoa-ew.a.run.app/?code=Qhv2RUhIbMCUW_gN**
 
-You need the access code in the link (`/?code=...`). Ask me for it. Open it in Chrome, Edge or
-Safari, press Start and allow the microphone. Headphones work best. One person can talk at a time
-and others can watch. A call ends after 10 minutes or after a minute of silence. If nobody has used
-it for a while, the first visit can take about 20 seconds to load.
+Open it in Chrome, Edge or Safari, press Start and allow the microphone. Headphones work best.
+One person can talk at a time and others can watch. A call ends after 10 minutes or after a
+minute of silence. If nobody has used it for a while, the first visit can take about 20 seconds
+to load. It runs on Gemini's free tier, so it may be slow or say it's busy when many people use it.
 
 ## Run it on your machine
 
