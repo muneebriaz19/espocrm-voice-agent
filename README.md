@@ -29,6 +29,9 @@ python -m voice_agent
 A browser window opens on the demo, already logged in. Press **Start** in the panel at the bottom
 right and start talking. You can also type into the panel.
 
+No OpenAI key? Google's Gemini Live has a free tier. Get a key at https://aistudio.google.com and
+put `VOICE_PROVIDER=gemini` and `GEMINI_API_KEY=...` in `.env`. Everything else works the same.
+
 To run the web version that the live demo uses, set `ACCESS_CODE` in `.env` and run
 `python -m voice_agent --serve`, then open `http://localhost:8000/?code=<your code>`.
 Other settings are listed in `.env.example`.
@@ -59,6 +62,11 @@ Other settings are listed in `.env.example`.
 In the web version, a headless Chromium on the server runs the CRM and the page shows a live,
 view-only video of it.
 
+With Gemini, the audio goes through the Python server instead (Gemini has no WebRTC call to join
+from the side). Gemini also cancels the pending click itself when you speak. If all you said was
+"okay" or "go ahead", the guide does the click anyway and tells Gemini. If it asks "Shall I save
+it?" and tries to save in the same breath, the save waits for your answer.
+
 Every call writes a trace to `traces/`, with what was said, each tool call and what came back.
 That's the first place to look when something goes wrong.
 
@@ -74,7 +82,8 @@ gcloud run deploy voice-agent --image <your image> --region europe-west1 \
   --cpu 1 --memory 2Gi
 ```
 
-`env.yaml` holds `OPENAI_API_KEY` and `ACCESS_CODE` and is never committed. Keep one instance,
+`env.yaml` holds `OPENAI_API_KEY` (or `VOICE_PROVIDER: gemini` and `GEMINI_API_KEY`) and
+`ACCESS_CODE`, and is never committed. Keep one instance,
 because the browser and the call lock live in memory. CPU throttling has to be off, or the browser
 stalls between requests. The long timeout keeps the live view and calls from being cut off.
 Deploying a new image keeps the same URL.
@@ -83,6 +92,7 @@ Deploying a new image keeps the same URL.
 
 ```bash
 python tests/test_turn_taking.py      # interruption and timing logic, no network needed
+python tests/test_gemini_turns.py     # the same for Gemini
 python tests/test_value_guards.py     # rejects made-up or unconfirmed values
 python -m voice_agent --selftest      # full workflow against the live demo, no AI model
 ```

@@ -7,9 +7,10 @@
 (() => {
   if (window.top !== window || window.__va) return;
   const HOSTED = !!window.__VA_HOSTED;
+  const GEMINI = window.__VA_PROVIDER === 'gemini';  // audio over the bridge instead of WebRTC
 
   const S = {
-    pc: null, mic: null, audioEl: null, muted: false, live: false,
+    pc: null, mic: null, audioEl: null, muted: false, live: false, player: null, cap: null, audioCtx: null,
     lines: new Map(), steps: new Map(), raf: 0, holdTimer: 0, root: null, el: {},
   };
   const bridge = (msg) => (window.vaBridge ? window.vaBridge(msg) : Promise.reject(new Error('bridge not ready')));
@@ -142,33 +143,8 @@
       });
       S.mic = mic;
       meter(mic);
-      const pc = new RTCPeerConnection();
-      S.pc = pc;
-      S.audioEl = new Audio();
-      S.audioEl.autoplay = true;
-      pc.ontrack = (e) => { S.audioEl.srcObject = e.streams[0]; };
-      pc.addTrack(mic.getAudioTracks()[0], mic);
-      // Python handles events over the sideband. The browser only forwards playback events as a
-      // second source, because they describe what this browser is actually playing.
-      const dc = pc.createDataChannel('oai-events');
-      dc.onmessage = (e) => {
-        try {
-          const ev = JSON.parse(e.data);
-          if (ev.type && ev.type.startsWith('output_audio_buffer.')) bridge({ type: 'audio_event', event: ev }).catch(() => {});
-        } catch (_) {}
-      };
-      pc.onconnectionstatechange = () => {
-        bridge({ type: 'rtc_state', state: pc.connectionState }).catch(() => {});
-        if (['failed', 'disconnected'].includes(pc.connectionState)) {
-          setErr('Audio connection lost. Press Start to reconnect.');
-          stopCall();
-        }
-      };
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-      const res = await bridge({ type: 'start_call', sdp: offer.sdp });
-      if (!res || res.error) throw new Error(res ? res.error : 'No answer from server');
-      await pc.setRemoteDescription({ type: 'answer', sdp: res.sdp });
+      if (GEMINI) await startGemini(mic);
+      else await startWebRTC(mic);
       S.live = true;
       S.el.start.textContent = 'End';
       S.el.start.classList.remove('primary');
@@ -184,12 +160,56 @@
     }
   }
 
+  // Gemini: Python streams the voice to this page and gets the microphone back over the bridge.
+  async function startGemini(mic) {
+    S.player = window.__vaPcm.player((ev) => bridge({ type: 'audio_event', event: ev }).catch(() => {}));
+    S.cap = await window.__vaPcm.capture(mic, (buf) => {
+      if (S.live) bridge({ type: 'mic', data: window.__vaPcm.b64(buf) }).catch(() => {});
+    });
+    const res = await bridge({ type: 'start_call' });
+    if (!res || res.error) throw new Error(res ? res.error : 'No answer from server');
+  }
+
+  // OpenAI: audio goes straight to OpenAI over WebRTC; Python joins the call from the side.
+  async function startWebRTC(mic) {
+    const pc = new RTCPeerConnection();
+    S.pc = pc;
+    S.audioEl = new Audio();
+    S.audioEl.autoplay = true;
+    pc.ontrack = (e) => { S.audioEl.srcObject = e.streams[0]; };
+    pc.addTrack(mic.getAudioTracks()[0], mic);
+    // Python handles events over the sideband. The browser only forwards playback events as a
+    // second source, because they describe what this browser is actually playing.
+    const dc = pc.createDataChannel('oai-events');
+    dc.onmessage = (e) => {
+      try {
+        const ev = JSON.parse(e.data);
+        if (ev.type && ev.type.startsWith('output_audio_buffer.')) bridge({ type: 'audio_event', event: ev }).catch(() => {});
+      } catch (_) {}
+    };
+    pc.onconnectionstatechange = () => {
+      bridge({ type: 'rtc_state', state: pc.connectionState }).catch(() => {});
+      if (['failed', 'disconnected'].includes(pc.connectionState)) {
+        setErr('Audio connection lost. Press Start to reconnect.');
+        stopCall();
+      }
+    };
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    const res = await bridge({ type: 'start_call', sdp: offer.sdp });
+    if (!res || res.error) throw new Error(res ? res.error : 'No answer from server');
+    await pc.setRemoteDescription({ type: 'answer', sdp: res.sdp });
+  }
+
   function teardown() {
     try { S.pc && S.pc.close(); } catch (_) {}
     if (S.mic) S.mic.getTracks().forEach((t) => t.stop());
+    if (S.cap) S.cap.close();
+    if (S.player) S.player.close();
+    try { S.audioCtx && S.audioCtx.close(); } catch (_) {}
     cancelAnimationFrame(S.raf);
     S.el.lvl.style.width = '0';
-    S.pc = null; S.mic = null; S.live = false; S.muted = false;
+    S.pc = null; S.mic = null; S.cap = null; S.player = null; S.audioCtx = null; S.live = false; S.muted = false;
     S.el.start.textContent = 'Start';
     S.el.start.classList.add('primary');
     S.el.start.classList.remove('danger');
@@ -213,6 +233,7 @@
   function meter(stream) {
     try {
       const ctx = new AudioContext();
+      S.audioCtx = ctx;
       const an = ctx.createAnalyser();
       an.fftSize = 512;
       ctx.createMediaStreamSource(stream).connect(an);
@@ -339,6 +360,9 @@
         case 'click_fx': return clickFx();
         case 'pass_through': return S.el.panel.classList.toggle('through', !!m.on);
         case 'error': return setErr(m.text);
+        case 'audio': return S.player && S.player.play(m.id, m.data);
+        case 'audio_done': return S.player && S.player.end(m.id);
+        case 'audio_clear': return S.player && S.player.clear();
         case 'call_ended': teardown(); setStatus('idle', 'Not connected'); if (m.text) setErr(m.text); return;
       }
     },

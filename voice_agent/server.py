@@ -33,11 +33,10 @@ from fastapi import FastAPI, Request, WebSocket
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from playwright.async_api import Page
 
-from .app import open_browser
+from .app import make_session, open_browser
 from .config import Config
 from .espo import Espo
-from .overlay import HostedUI
-from .realtime import VoiceSession
+from .overlay import PCM_JS, HostedUI
 from .screencast import Screencast
 from .trace import Tracer
 
@@ -66,15 +65,28 @@ class Refused(Exception):
         self.status = status
 
 
-def call_error_text(e: Exception) -> str:
+BUSY = "The voice service is busy right now. Please try again in a minute."
+UNREACHABLE = "Couldn't reach the voice service. Please try again in a moment."
+NOT_AVAILABLE = "Voice isn't available on this demo right now. Please tell the person who shared the link."
+
+
+def call_error_text(e: BaseException) -> str:
     """What a visitor sees when a call can't start. Never the exception's own text: provider
     messages can name the project, the quota or part of the API key. The server log has the details."""
     if isinstance(e, openai.RateLimitError):
-        return "The voice service is busy right now. Please try again in a minute."
+        return BUSY
     if isinstance(e, openai.APIConnectionError):  # includes timeouts
-        return "Couldn't reach the voice service. Please try again in a moment."
+        return UNREACHABLE
     if isinstance(e, (openai.AuthenticationError, openai.PermissionDeniedError)):
-        return "Voice isn't available on this demo right now. Please tell the person who shared the link."
+        return NOT_AVAILABLE
+    if type(e).__module__.startswith("google.genai"):  # Gemini: the WebSocket close code and reason
+        code, text = getattr(e, "code", None), str(e).lower()
+        if code == 429 or any(w in text for w in ("quota", "resource_exhausted", "rate limit")):
+            return BUSY
+        if code in (401, 403, 1008) or "api key" in text or "permission" in text:
+            return NOT_AVAILABLE
+    if isinstance(e, OSError):  # includes timeouts and refused connections
+        return UNREACHABLE
     return "The call couldn't start. Please try again in a moment."
 
 
@@ -129,7 +141,7 @@ class Hosted:
         self.access_code = access_code
         self.ui = HostedUI(page, self._to_caller)
         self.espo = Espo(page, self.ui, cfg.espo_url, cfg.type_delay_ms)
-        self.session = VoiceSession(cfg, self.espo, self.ui, tracer)
+        self.session = make_session(cfg, self.espo, self.ui, tracer)
         self.screencast = Screencast(page, self._on_frame, size=(VIEWPORT["width"], VIEWPORT["height"]))
         self.ready = False
         self.viewers: set[Viewer] = set()
@@ -158,8 +170,9 @@ class Hosted:
     async def add_viewer(self, v: Viewer) -> None:
         self.viewers.add(v)
         self.tr.say("VIEWER", f"joined ({len(self.viewers)} watching)")
-        v.send_json({"kind": "hello", "ready": self.ready, "voice": bool(self.cfg.openai_api_key),
-                     "token": v.token, "minutes": self.cfg.session_minutes, **self._busy(v)})
+        v.send_json({"kind": "hello", "ready": self.ready, "voice": bool(self.cfg.voice_key),
+                     "provider": self.cfg.provider, "token": v.token, "minutes": self.cfg.session_minutes,
+                     **self._busy(v)})
         if self.screencast.last_frame:
             v.send_frame(self.screencast.last_frame)  # a page that isn't changing sends no new frames
         await self.screencast.start()  # stream only while someone is watching; no-op if running
@@ -180,8 +193,8 @@ class Hosted:
 
     # ---------------------------------------------------------------- the call
 
-    async def start_call(self, v: Viewer, offer_sdp: str) -> str:
-        """Take the lock for `v` and start its call; return the SDP answer. Raises Refused."""
+    async def start_call(self, v: Viewer, offer_sdp: str | None) -> str:
+        """Take the lock for `v` and start its call; return the SDP answer ("" for Gemini). Raises Refused."""
         async with self._call_lock:
             if v not in self.viewers:
                 raise Refused(409, "This tab lost its connection to the demo. Reload the page.")
@@ -317,6 +330,12 @@ class Hosted:
         elif kind == "text":
             self._spawn(self._send_text(v, str(msg.get("text", ""))[:2000]))
 
+    def on_client_audio(self, v: Viewer, pcm: bytes) -> None:
+        """Microphone audio from the caller's page (Gemini only; with OpenAI it goes over WebRTC).
+        It doesn't count as activity: it streams all the time, silence included."""
+        if v is self.caller and len(pcm) <= 64_000 and hasattr(self.session, "on_mic_audio"):
+            self.session.on_mic_audio(pcm)
+
     async def _send_text(self, v: Viewer, text: str) -> None:
         r = await self.session.send_text(text)  # may wait for a running tool to finish
         if r.get("error"):
@@ -381,7 +400,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     async with open_browser(cfg, headless=cfg.headless, viewport=VIEWPORT, hosted=True) as (_ctx, page):
         hosted = Hosted(cfg, page, tracer, code)
         hosted._boot_task = asyncio.create_task(hosted.boot())
-        tracer.say("SERVER", f"port {cfg.port}, headless={cfg.headless}, "
+        tracer.say("SERVER", f"port {cfg.port}, headless={cfg.headless}, voice={cfg.provider}, "
                              f"call limit {cfg.session_minutes:g} min, trace: {tracer.path}")
         try:
             yield
@@ -412,15 +431,17 @@ async def index(request: Request) -> HTMLResponse:
     h = hosted
     if not h or not h.code_ok(request.query_params.get("code")):
         return HTMLResponse(DENIED_HTML, status_code=403)
-    return HTMLResponse(INDEX_HTML.read_text(encoding="utf-8"), headers={"Cache-Control": "no-store"})
+    page = INDEX_HTML.read_text(encoding="utf-8").replace("<!--PCM_AUDIO-->", f"<script>{PCM_JS}</script>", 1)
+    return HTMLResponse(page, headers={"Cache-Control": "no-store"})
 
 
 @app.post("/session")
 async def create_session(request: Request) -> Response:
-    """Start a voice call. Body: the browser's WebRTC SDP offer. Returns OpenAI's SDP answer.
+    """Start a voice call; the API key never reaches the browser.
 
-    The server creates the call with its API key and joins it over the sideband, so the key
-    never reaches the browser. Audio then flows directly between the browser and OpenAI.
+    OpenAI: the body is the browser's WebRTC SDP offer and the reply is OpenAI's SDP answer. The
+    server creates the call and joins it over the sideband; audio flows between browser and OpenAI.
+    Gemini: no body. The server connects to Gemini, and audio flows over the page's WebSocket.
     """
     h = hosted
     if not h or not h.code_ok(request.query_params.get("code")):
@@ -430,24 +451,28 @@ async def create_session(request: Request) -> Response:
         return JSONResponse({"error": "This tab lost its connection to the demo. Reload the page."}, 409)
     if not h.ready:
         return JSONResponse({"error": "The demo browser is still starting. Try again in a moment."}, 503)
-    if not h.cfg.openai_api_key:
-        return JSONResponse({"error": NO_VOICE}, 503)  # OPENAI_API_KEY is not set
+    if not h.cfg.voice_key:
+        return JSONResponse({"error": NO_VOICE}, 503)  # the provider's API key is not set
     body = await request.body()
-    if len(body) > 50_000 or not body.startswith(b"v=0"):
+    gemini = h.cfg.provider == "gemini"
+    if len(body) > 50_000 or (not gemini and not body.startswith(b"v=0")):
         return JSONResponse({"error": "The browser sent an unexpected call request. Reload the page and try again."}, 400)
     try:
-        answer = await h.start_call(viewer, body.decode())  # takes the one-call lock
+        answer = await h.start_call(viewer, None if gemini else body.decode())  # takes the one-call lock
     except Refused as e:
         return JSONResponse({"error": str(e)}, e.status)
     except Exception as e:
-        h.tr.say("ERROR", f"start call: {e!r}")  # e.g. an AuthenticationError means OPENAI_API_KEY is bad
+        h.tr.say("ERROR", f"start call: {e!r}")  # e.g. an AuthenticationError means the API key is bad
         return JSONResponse({"error": call_error_text(e)}, 502)
+    if gemini:
+        return JSONResponse({"ok": True})
     return Response(answer, media_type="application/sdp")
 
 
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket) -> None:
-    """One connection per open tab. Server to browser: binary = JPEG frame, text = JSON UI event."""
+    """One connection per open tab. Server to browser: binary = JPEG frame, text = JSON UI event.
+    Browser to server: text = JSON message, binary = microphone audio (Gemini calls)."""
     await ws.accept()  # accept first, so the page can read the close code and reason
     h = hosted
     if h is None:
@@ -464,7 +489,9 @@ async def ws_endpoint(ws: WebSocket) -> None:
             m = await ws.receive()
             if m["type"] == "websocket.disconnect":
                 break
-            if m.get("text"):
+            if m.get("bytes"):
+                h.on_client_audio(viewer, m["bytes"])
+            elif m.get("text"):
                 try:
                     msg = json.loads(m["text"])
                 except ValueError:

@@ -157,6 +157,7 @@
   </aside>
 </div>
 
+<!--PCM_AUDIO--><!-- the server puts pcm_audio.js here: audio for Gemini calls -->
 <script>
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -169,9 +170,10 @@
   const ctx = el.canvas.getContext('2d');
   const S = {
     ws: null, lines: new Map(), steps: new Map(), seq: 0, drawn: 0, retry: 0,
-    ready: false, voice: false, token: '', minutes: 0, endsAt: 0, final: false, // from the server
+    ready: false, voice: false, provider: 'openai', token: '', minutes: 0, endsAt: 0, final: false, // from the server
     busy: false, mine: false, // a call is running; it is this tab's call
     connecting: false, pc: null, mic: null, audioEl: null, muted: false, live: false, raf: 0, audioCtx: null,
+    player: null, cap: null, // Gemini calls: voice playback and microphone capture
   };
 
   // ------------------------------------------------------------------ server connection
@@ -267,7 +269,7 @@
   function onMessage(m) {
     switch (m.kind) {
       case 'hello':
-        S.ready = m.ready; S.voice = m.voice; S.token = m.token; S.minutes = m.minutes;
+        S.ready = m.ready; S.voice = m.voice; S.token = m.token; S.minutes = m.minutes; S.provider = m.provider || 'openai';
         S.busy = m.busy; S.mine = m.mine;
         tick(); idleStatus();
         if (!m.ready) el.placeholder.textContent = 'The demo browser is starting…';
@@ -286,6 +288,9 @@
       case 'line': return line(m);
       case 'step': return step(m);
       case 'error': return setErr(m.text);
+      case 'audio': return S.player && S.player.play(m.id, m.data);
+      case 'audio_done': return S.player && S.player.end(m.id);
+      case 'audio_clear': return S.player && S.player.clear();
       case 'call_ended':
         teardown(); idleStatus();
         if (m.text) setErr(m.text);
@@ -293,13 +298,16 @@
     }
   }
 
-  // ------------------------------------------------------------------ voice (WebRTC)
-  // The browser talks to OpenAI directly for audio. The server only sets up the call (POST
-  // /session) and runs the agent over its own sideband connection to the same call.
+  // ------------------------------------------------------------------ voice
+  // OpenAI: the browser talks to OpenAI directly over WebRTC. The server only sets up the call
+  // (POST /session) and runs the agent over its own sideband connection to the same call.
+  // Gemini: the server carries the audio. The microphone goes up this page's WebSocket as binary
+  // messages, and the guide's voice comes back as "audio" messages.
   async function startCall() {
     setErr('');
+    const gemini = S.provider === 'gemini';
     if (!window.isSecureContext) return setErr('The microphone only works on a secure link. Open the demo with https:// and try again.');
-    if (!navigator.mediaDevices || !window.RTCPeerConnection) return setErr(NO_MIC_SUPPORT);
+    if (!navigator.mediaDevices || !(gemini ? window.AudioWorkletNode : window.RTCPeerConnection)) return setErr(NO_MIC_SUPPORT);
     S.connecting = true;
     controls();
     setStatus('thinking', 'Connecting…');
@@ -309,45 +317,8 @@
       });
       S.mic = mic;
       meter(mic);
-      const pc = new RTCPeerConnection();
-      S.pc = pc;
-      S.audioEl = new Audio();
-      S.audioEl.autoplay = true;
-      pc.ontrack = (e) => { S.audioEl.srcObject = e.streams[0]; };
-      pc.addTrack(mic.getAudioTracks()[0], mic);
-      // Playback events describe what this browser is actually playing. The server uses them to
-      // click only after the sentence announcing the click has finished.
-      const dc = pc.createDataChannel('oai-events');
-      dc.onmessage = (e) => {
-        try {
-          const ev = JSON.parse(e.data);
-          if (ev.type && ev.type.startsWith('output_audio_buffer.')) send({ type: 'audio_event', event: ev });
-        } catch (_) {}
-      };
-      pc.onconnectionstatechange = () => {
-        send({ type: 'rtc_state', state: pc.connectionState });
-        if (['failed', 'disconnected'].includes(pc.connectionState) && S.live) {
-          setErr('Audio connection lost. Press Start to reconnect.');
-          stopCall();
-        }
-      };
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-      let res;
-      try {
-        res = await fetch('/session' + location.search, {
-          method: 'POST', headers: { 'Content-Type': 'application/sdp', 'X-Session-Token': S.token }, body: offer.sdp,
-        });
-      } catch (_) {
-        throw new Friendly("Couldn't reach the demo server. Check your connection and try again.");
-      }
-      if (!res.ok) {
-        // The server's messages are written for visitors. Anything else (a proxy's error page) is not.
-        let msg = `The call couldn't start (error ${res.status}). Please try again in a moment.`;
-        try { msg = (await res.json()).error || msg; } catch (_) {}
-        throw new Friendly(msg);
-      }
-      await pc.setRemoteDescription({ type: 'answer', sdp: await res.text() });
+      if (gemini) await startGemini(mic);
+      else await startWebRTC(mic);
       S.live = true;
       el.mute.disabled = false;
       setStatus('listening', 'Listening');
@@ -360,6 +331,62 @@
       S.connecting = false;
       controls();
     }
+  }
+
+  async function startGemini(mic) {
+    S.player = window.__vaPcm.player((ev) => send({ type: 'audio_event', event: ev }));
+    S.cap = await window.__vaPcm.capture(mic, (buf) => {
+      if (S.live && S.ws && S.ws.readyState === WebSocket.OPEN) S.ws.send(buf);
+    });
+    await postSession('');
+  }
+
+  async function startWebRTC(mic) {
+    const pc = new RTCPeerConnection();
+    S.pc = pc;
+    S.audioEl = new Audio();
+    S.audioEl.autoplay = true;
+    pc.ontrack = (e) => { S.audioEl.srcObject = e.streams[0]; };
+    pc.addTrack(mic.getAudioTracks()[0], mic);
+    // Playback events describe what this browser is actually playing. The server uses them to
+    // click only after the sentence announcing the click has finished.
+    const dc = pc.createDataChannel('oai-events');
+    dc.onmessage = (e) => {
+      try {
+        const ev = JSON.parse(e.data);
+        if (ev.type && ev.type.startsWith('output_audio_buffer.')) send({ type: 'audio_event', event: ev });
+      } catch (_) {}
+    };
+    pc.onconnectionstatechange = () => {
+      send({ type: 'rtc_state', state: pc.connectionState });
+      if (['failed', 'disconnected'].includes(pc.connectionState) && S.live) {
+        setErr('Audio connection lost. Press Start to reconnect.');
+        stopCall();
+      }
+    };
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    const res = await postSession(offer.sdp);
+    await pc.setRemoteDescription({ type: 'answer', sdp: await res.text() });
+  }
+
+  // Starts the call on the server. Body: the SDP offer (OpenAI) or nothing (Gemini).
+  async function postSession(body) {
+    let res;
+    try {
+      res = await fetch('/session' + location.search, {
+        method: 'POST', headers: { 'Content-Type': 'application/sdp', 'X-Session-Token': S.token }, body,
+      });
+    } catch (_) {
+      throw new Friendly("Couldn't reach the demo server. Check your connection and try again.");
+    }
+    if (!res.ok) {
+      // The server's messages are written for visitors. Anything else (a proxy's error page) is not.
+      let msg = `The call couldn't start (error ${res.status}). Please try again in a moment.`;
+      try { msg = (await res.json()).error || msg; } catch (_) {}
+      throw new Friendly(msg);
+    }
+    return res;
   }
 
   // An error whose message is already written for the visitor.
@@ -386,10 +413,13 @@
     try { S.pc && S.pc.close(); } catch (_) {}
     if (S.mic) S.mic.getTracks().forEach((t) => t.stop());
     if (S.audioEl) S.audioEl.srcObject = null;
+    if (S.cap) S.cap.close();
+    if (S.player) S.player.close();
     cancelAnimationFrame(S.raf);
     try { S.audioCtx && S.audioCtx.close(); } catch (_) {}
     el.lvl.style.width = '0';
-    S.pc = null; S.mic = null; S.audioEl = null; S.audioCtx = null; S.live = false; S.muted = false;
+    S.pc = null; S.mic = null; S.audioEl = null; S.audioCtx = null; S.cap = null; S.player = null;
+    S.live = false; S.muted = false;
     el.mute.disabled = true;
     el.mute.textContent = 'Mute';
     controls();

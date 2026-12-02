@@ -8,7 +8,9 @@ from typing import Any, Callable
 
 from playwright.async_api import Page
 
-OVERLAY_JS = (Path(__file__).parent / "static" / "overlay.js").read_text(encoding="utf-8")
+_STATIC = Path(__file__).parent / "static"
+PCM_JS = (_STATIC / "pcm_audio.js").read_text(encoding="utf-8")  # browser audio for the Gemini provider
+OVERLAY_JS = PCM_JS + "\n" + (_STATIC / "overlay.js").read_text(encoding="utf-8")
 
 _UI = "m => window.__va && window.__va.ui(m)"
 
